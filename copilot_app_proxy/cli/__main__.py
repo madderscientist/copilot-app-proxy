@@ -44,7 +44,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Start the proxy, relaunch Copilot App, and show logs until Ctrl+C.",
     )
     start.add_argument("--mitmproxy-path", type=Path, help="Path to mitmdump.")
-    start.add_argument("--copilot-path", type=Path, help="Path to copilotapp.exe.")
+    start.add_argument(
+        "--copilot-path",
+        type=Path,
+        help="Path to copilotapp.exe (Windows) or Copilot.app executable (macOS).",
+    )
     start.add_argument(
         "--detach",
         action="store_true",

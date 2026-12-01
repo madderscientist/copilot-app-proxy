@@ -60,7 +60,9 @@ def test_build_vscode_config_maps_upstream_models_by_endpoint():
     assert "thinking" not in gpt and "adaptiveThinking" not in gpt
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows process API")
+@pytest.mark.skipif(
+    sys.platform not in ("win32", "darwin"), reason="Platform process API"
+)
 def test_is_pid_alive_checks_current_and_invalid_pids():
     assert is_pid_alive(os.getpid()) is True
     assert is_pid_alive(-1) is False

@@ -72,12 +72,12 @@ def is_port_listening(port: int, host: str = "127.0.0.1") -> bool:
 
 
 def check_ca_trusted(local: Path) -> tuple[bool, str | None]:
-    """Return whether the recorded temporary CA is in the current user's Root store."""
+    """Return whether the recorded temporary CA is trusted in the current user's store."""
     try:
         thumb = (local / "ca-thumbprint.txt").read_text(encoding="ascii").strip()
     except (OSError, UnicodeError):
         return False, None
-    if not thumb or sys.platform != "win32":
+    if not thumb or sys.platform not in ("win32", "darwin"):
         return False, thumb or None
     try:
         return windows.ca_is_trusted(thumb), thumb
@@ -227,13 +227,15 @@ def run_doctor(root: Path, gateway_port: int, proxy_port: int) -> int:
     if mitmdump:
         ok("mitmdump", str(mitmdump))
     else:
-        warn("mitmdump", "未找到 mitmdump，请先运行 .\\install.ps1")
+        install_hint = ".\\install.ps1" if sys.platform == "win32" else "./install.sh"
+        warn("mitmdump", f"未找到 mitmdump，请先运行 {install_hint}")
 
     copilot_exe = windows.find_copilot_executable()
     if copilot_exe:
         ok("Copilot App", str(copilot_exe))
     else:
-        warn("Copilot App", "未在标准目录找到 copilotapp.exe，启动时请传入 --copilot-path")
+        app_name = "copilotapp.exe" if sys.platform == "win32" else "Copilot.app"
+        warn("Copilot App", f"未在标准目录找到 {app_name}，启动时请传入 --copilot-path")
 
     if gateway_port == proxy_port:
         warn("Ports", f"网关端口与代理端口不能相同（均为 {gateway_port}）")

@@ -15,7 +15,9 @@ from copilot_app_proxy.dpapi import (
 )
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="DPAPI is Windows-only")
+@pytest.mark.skipif(
+    sys.platform not in ("win32", "darwin"), reason="Protected storage requires Windows or macOS"
+)
 def test_dpapi_roundtrip_and_file_persistence(tmp_path):
     secret = "synthetic-dpapi-secret-value-12345"
     encrypted = protect_text(secret)

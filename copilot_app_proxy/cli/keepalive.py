@@ -8,9 +8,11 @@ credentials.
 
 from __future__ import annotations
 
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from . import windows
 from .config import local_dir, read_pids
@@ -52,7 +54,18 @@ def refresh_once(root: Path, gateway_port: int) -> bool:
             raise FileNotFoundError("copilotapp.exe recorded by 'start' was not found.")
         before = _token_expiry(gateway_port)
         _stop_app(windows.copilot_processes())
-        _launch_app(app, proxy_port)
+        launch_kwargs: dict[str, Any] = {}
+        if sys.platform == "darwin":
+            ca_dir = local / "mitm-ca"
+            cert = ca_dir / "mitmproxy-ca-cert.pem"
+            bundle = ca_dir / "ca-bundle.pem"
+            if cert.is_file() and not bundle.is_file():
+                windows.build_ca_bundle(cert, bundle)
+            if cert.is_file():
+                launch_kwargs["ca_cert"] = cert
+            if bundle.is_file():
+                launch_kwargs["ca_bundle"] = bundle
+        _launch_app(app, proxy_port, **launch_kwargs)
 
     if not windows.select_code_tab(TAB_TIMEOUT_SECONDS):
         _log("Copilot App's Code tab was not found; open it manually to capture a token.")
@@ -97,6 +110,11 @@ def run_keepalive(
         if usable and isinstance(ttl, int) and ttl > lead:
             failures = 0
             time.sleep(min(60, ttl - lead))
+            continue
+        if not usable and ttl is None:
+            # Wait for the user or startup flow to capture the first token instead of
+            # immediately killing Copilot App before the user can click the Code tab.
+            time.sleep(10)
             continue
         if failures >= max_attempts:
             _log(f"Gave up after {failures} attempts without a new token.")

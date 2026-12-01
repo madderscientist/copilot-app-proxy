@@ -34,16 +34,12 @@ def _warn(message: str) -> None:
 
 
 def _require_windows() -> None:
-    if sys.platform != "win32":
-        raise RuntimeError("Managed desktop start and stop currently require Windows.")
+    if sys.platform not in ("win32", "darwin"):
+        raise RuntimeError("Managed desktop start and stop currently require Windows or macOS.")
 
 
 def _kill_tree(pid: int) -> None:
-    result = subprocess.run(
-        ["taskkill.exe", "/PID", str(pid), "/T", "/F"], check=False, capture_output=True, timeout=10
-    )
-    if result.returncode and is_pid_alive(pid):
-        raise RuntimeError(f"Could not stop process {pid}.")
+    windows.kill_process_tree(pid)
 
 
 def _stop_workers(state: dict[str, Any]) -> None:
@@ -54,10 +50,10 @@ def _stop_workers(state: dict[str, Any]) -> None:
         pid = state.get(key)
         if type(pid) is not int or pid <= 0:
             raise ValueError(f"Invalid {key} in pids.json.")
-        expected[pid] = marker
+        expected[pid] = marker.casefold()
     # Optional; stopped first so it cannot relaunch Copilot App while the proxy goes away.
     if type(pid := state.get("keepalivePid")) is int and pid > 0:
-        expected = {pid: KEEPALIVE_MARKER, **expected}
+        expected = {pid: KEEPALIVE_MARKER.casefold(), **expected}
     # A recorded PID may now belong to a different process.
     commands = windows.process_commands(list(expected))
     for pid, marker in expected.items():
@@ -89,17 +85,46 @@ def _stop_app(apps: list[windows.AppProcess], timeout: float = 8) -> None:
         time.sleep(0.1)
 
 
-def _launch_app(path: Path, proxy_port: int) -> None:
+def _launch_app(
+    path: Path, proxy_port: int, *, ca_cert: Path | None = None, ca_bundle: Path | None = None
+) -> None:
     # --proxy-server covers the pages; model API calls come from children using HTTP(S)_PROXY.
     proxy = f"http://127.0.0.1:{proxy_port}"
     env = os.environ.copy()
-    for name in ("ALL_PROXY", "RELAY_INGEST_SECRET"):
+    for name in ("ALL_PROXY", "all_proxy", "RELAY_INGEST_SECRET"):
         env.pop(name, None)
-    env.update(HTTP_PROXY=proxy, HTTPS_PROXY=proxy, NO_PROXY="localhost,127.0.0.1,::1")
-    subprocess.Popen(
-        [str(path), f"--proxy-server={proxy}", "--disable-quic"],
-        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    env.update(
+        HTTP_PROXY=proxy,
+        HTTPS_PROXY=proxy,
+        http_proxy=proxy,
+        https_proxy=proxy,
+        NO_PROXY="localhost,127.0.0.1,::1",
+        no_proxy="localhost,127.0.0.1,::1",
     )
+    if sys.platform == "darwin":
+        if ca_cert is not None and ca_cert.is_file():
+            env["NODE_EXTRA_CA_CERTS"] = str(ca_cert)
+        if ca_bundle is not None and ca_bundle.is_file():
+            env["SSL_CERT_FILE"] = str(ca_bundle)
+    popen_kwargs: dict[str, Any] = {
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if sys.platform != "win32":
+        popen_kwargs["start_new_session"] = True
+    cmd = [str(path), f"--proxy-server={proxy}", "--disable-quic"]
+    if sys.platform == "darwin":
+        # On macOS, CopilotAppHost is managed by launchd (com.microsoft.copilot.undockedhost)
+        # and does not inherit env vars from Copilot.app. Restart it first with temporary
+        # launchd proxy env (immediately restored afterward) so llmapi traffic goes through mitm.
+        windows.restart_macos_copilot_host(
+            proxy_url=proxy, ca_cert=ca_cert, ca_bundle=ca_bundle
+        )
+        # Expose Chromium/Edge WebUI elements (including the Code tab) to macOS Accessibility.
+        cmd.append("--force-renderer-accessibility")
+    subprocess.Popen(cmd, **popen_kwargs)
 
 
 def _cleanup(local: Path, *, close_app: bool, keep_records: bool = False) -> None:
@@ -115,6 +140,9 @@ def _cleanup(local: Path, *, close_app: bool, keep_records: bool = False) -> Non
         return
     if close_app:  # Its proxy settings are fixed at launch; it cannot work without the proxy.
         _stop_app(windows.copilot_processes())
+        if sys.platform == "darwin":
+            # Restart launchd-managed CopilotAppHost cleanly without proxy env so it won't stay broken.
+            windows.restart_macos_copilot_host(proxy_url=None)
     thumb_file.unlink(missing_ok=True)
     (local / "pids.json").unlink(missing_ok=True)
 
@@ -143,11 +171,17 @@ def _launch_worker(
     for path in {out_path, err_path}:
         path.write_bytes(b"")
     # Use files instead of pipes so workers keep logging after the launcher exits.
+    popen_kwargs: dict[str, Any] = {
+        "cwd": root,
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    else:
+        popen_kwargs["start_new_session"] = True
     with out_path.open("ab") as out, err_path.open("ab") as err:
-        return subprocess.Popen(
-            args, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+        return subprocess.Popen(args, stdout=out, stderr=err, **popen_kwargs)
 
 
 def _wait_ready(
@@ -159,12 +193,14 @@ def _wait_ready(
             code = process.poll()
             if code is not None:
                 raise RuntimeError(
-                    f"{name} exited with code {code}. See .local\\logs\\{name}.err.log."
+                    f"{name} exited with code {code}. See {Path('.local') / 'logs' / f'{name}.err.log'}."
                 )
         if cert.is_file() and is_port_listening(proxy_port) and fetch_healthz(gateway_port):
             return
         time.sleep(0.25)
-    raise RuntimeError("Gateway, proxy or temporary CA not ready. See .local\\logs.")
+    raise RuntimeError(
+        f"Gateway, proxy or temporary CA not ready. See {Path('.local') / 'logs'}."
+    )
 
 
 def start(
@@ -250,13 +286,17 @@ def _start_locked(
 ) -> None:
     mitm = mitmproxy_path or find_mitmdump_executable(root)
     if mitm is None or not mitm.is_file():
-        raise FileNotFoundError(
+        hint = (
             "mitmdump.exe not found. Run .\\install.ps1 or pass --mitmproxy-path."
+            if sys.platform == "win32"
+            else "mitmdump not found. Run ./install.sh or pass --mitmproxy-path."
         )
+        raise FileNotFoundError(hint)
     apps = windows.copilot_processes()
     app = copilot_path or _app_path(apps)
     if app is None or not app.is_file():
-        raise FileNotFoundError("copilotapp.exe not found. Open Copilot or pass --copilot-path.")
+        exe_name = "copilotapp.exe" if sys.platform == "win32" else "Copilot.app"
+        raise FileNotFoundError(f"{exe_name} not found. Open Copilot or pass --copilot-path.")
 
     app = app.resolve()
     local = local_dir(root)
@@ -272,7 +312,7 @@ def _start_locked(
 
     ca_dir = local / "mitm-ca"
     ca_dir.mkdir(parents=True, exist_ok=True)
-    cert = ca_dir / "mitmproxy-ca-cert.cer"
+    cert = ca_dir / ("mitmproxy-ca-cert.cer" if sys.platform == "win32" else "mitmproxy-ca-cert.pem")
     workers: dict[str, subprocess.Popen[bytes]] = {}
     gateway_args = _cli_command(
         root, "serve", "--port", str(gateway_port),
@@ -315,14 +355,20 @@ def _start_locked(
         thumb = windows.ca_thumbprint(cert)
         thumb_file.write_text(thumb, encoding="ascii")
         windows.trust_ca(cert, thumb)
+        launch_kwargs: dict[str, Any] = {}
+        if sys.platform == "darwin":
+            bundle = windows.build_ca_bundle(cert, ca_dir / "ca-bundle.pem")
+            launch_kwargs = {"ca_cert": cert, "ca_bundle": bundle}
         app_touched = True
         _stop_app(apps)
-        _launch_app(app, proxy_port)
+        _launch_app(app, proxy_port, **launch_kwargs)
     except BaseException:
         try:
             for worker in workers.values():
                 if worker.poll() is None:
                     _kill_tree(worker.pid)
+                    with contextlib.suppress(subprocess.SubprocessError):
+                        worker.wait(timeout=3)
             _cleanup(
                 local, close_app=app_touched, keep_records=previous_session and not app_touched
             )

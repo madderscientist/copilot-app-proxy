@@ -59,6 +59,8 @@ def test_managed_start_and_stop(tmp_path, monkeypatch, failure):
     apps = [launcher.windows.AppProcess(103, 1, exe)]
     monkeypatch.setattr(launcher.windows, "copilot_processes", lambda: apps)
     monkeypatch.setattr(launcher.windows, "ca_thumbprint", lambda _: "A" * 40)
+    monkeypatch.setattr(launcher.windows, "build_ca_bundle", lambda cert, out: out)
+    monkeypatch.setattr(launcher.windows, "restart_macos_copilot_host", Mock())
     trust = Mock()
     remove = Mock()
     monkeypatch.setattr(launcher.windows, "trust_ca", trust)
@@ -82,7 +84,8 @@ def test_managed_start_and_stop(tmp_path, monkeypatch, failure):
             stop_app.assert_not_called()
         else:
             remove.assert_called_once_with("A" * 40)
-            launch_app.assert_called_once_with(exe, 20023)
+            assert launch_app.call_count == 1
+            assert launch_app.call_args.args == (exe, 20023)
             # Closed before the proxied launch and again during rollback; never relaunched.
             assert stop_app.call_args_list == [call(apps), call(apps)]
     else:
@@ -93,7 +96,8 @@ def test_managed_start_and_stop(tmp_path, monkeypatch, failure):
         assert workers.call_args_list[2].args[0][1:] == [
             "-m", "copilot_app_proxy.cli", "keepalive", "--gateway-port", "20024"
         ]
-        launch_app.assert_called_once_with(exe, 20023)
+        assert launch_app.call_count == 1
+        assert launch_app.call_args.args == (exe, 20023)
         assert launcher.stop(tmp_path) == 0
         remove.assert_called_once_with("A" * 40)
         launch_app.assert_called_once()  # stop closes Copilot App without relaunching it.
@@ -122,6 +126,7 @@ def test_stop_can_retry_when_copilot_app_does_not_close(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher.windows, "process_commands", lambda _: {})
     monkeypatch.setattr(launcher.windows, "copilot_processes", lambda: apps)
     monkeypatch.setattr(launcher.windows, "remove_ca", Mock())
+    monkeypatch.setattr(launcher.windows, "restart_macos_copilot_host", Mock())
     monkeypatch.setattr(launcher, "_stop_app", stop_app)
     with pytest.raises(RuntimeError, match="did not exit"):
         launcher.stop(tmp_path)
@@ -145,7 +150,9 @@ def test_stop_quickly_stops_keepalive_first_and_never_relaunches(tmp_path, monke
     launch_app.assert_not_called()
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop lifecycle lock")
+@pytest.mark.skipif(
+    sys.platform not in ("win32", "darwin"), reason="Desktop lifecycle lock"
+)
 def test_cross_process_lock_blocks_start_and_stop(tmp_path):
     code = (
         "from pathlib import Path; import sys; from copilot_app_proxy.cli.launcher import start, stop; "
@@ -184,13 +191,27 @@ def test_cli_requires_a_command(capsys):
 
 
 @pytest.mark.parametrize("trusted", [[False], [True, False], [True, True]])
-def test_remove_ca_uses_certutil(monkeypatch, trusted):
+def test_remove_ca_uses_platform_store(monkeypatch, trusted):
     run = Mock()
     monkeypatch.setattr(launcher.windows, "ca_is_trusted", Mock(side_effect=trusted))
     monkeypatch.setattr(launcher.windows.subprocess, "run", run)
-    with pytest.raises(RuntimeError, match="still trusted") if trusted[-1] else nullcontext():
+    with pytest.raises(RuntimeError, match="still") if trusted[-1] else nullcontext():
         launcher.windows.remove_ca("A" * 40)
-    expected = [call(["certutil.exe", "-user", "-delstore", "Root", "A" * 40], check=True)]
+    if sys.platform == "darwin":
+        expected = [
+            call(
+                [
+                    "security",
+                    "delete-certificate",
+                    "-Z",
+                    "A" * 40,
+                    str(launcher.windows._macos_login_keychain()),
+                ],
+                check=True,
+            )
+        ]
+    else:
+        expected = [call(["certutil.exe", "-user", "-delstore", "Root", "A" * 40], check=True)]
     assert run.call_args_list == (expected if trusted[0] else [])
 
 

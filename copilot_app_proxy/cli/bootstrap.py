@@ -33,5 +33,6 @@ def install(root: Path, index_url: str | None = None) -> int:
     if subprocess.run(args, check=False).returncode:
         raise RuntimeError("Could not install the Python dependencies.")
     print("Installation complete. No certificates, proxy settings, or accounts were changed.")
-    print(f"Start with: {python.with_name('copilot-proxy.exe')} start")
+    exe_name = "copilot-proxy.exe" if sys.platform == "win32" else "copilot-proxy"
+    print(f"Start with: {python.with_name(exe_name)} start")
     return 0

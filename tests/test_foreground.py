@@ -53,7 +53,11 @@ def test_screen_keeps_status_below_logs(monkeypatch):
     monkeypatch.setattr(foreground, "_get_title", lambda: "old")
     titles: list[str] = []
     monkeypatch.setattr(foreground, "_set_title", titles.append)
-    monkeypatch.setattr(foreground.shutil, "get_terminal_size", lambda: Mock(columns=40))
+    import os
+
+    monkeypatch.setattr(
+        foreground.shutil, "get_terminal_size", lambda *a, **kw: os.terminal_size((40, 24))
+    )
     monkeypatch.setattr(foreground, "render", lambda entry, color: entry.message)
     monkeypatch.setattr(foreground, "format_status", lambda segments, width: segments[0][0])
     screen = foreground.Screen(stream)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import signal
 import sys
 import time
 from datetime import datetime, timedelta
@@ -171,6 +172,9 @@ def _set_title(title: str) -> None:
         import ctypes
 
         ctypes.windll.kernel32.SetConsoleTitleW(title)
+    elif sys.stdout.isatty():
+        sys.stdout.write(f"\x1b]0;{title}\x07")
+        sys.stdout.flush()
 
 
 def _local_time(iso: str | None) -> datetime | None:
@@ -234,6 +238,21 @@ def describe(
 
 def _install_close_handler(root: Path) -> Any:
     """Stop keep-alive, Copilot App, and the proxy if the console window is closed."""
+    if sys.platform != "win32":
+        def _posix_handler(signum: int, _frame: Any) -> None:
+            if signum == signal.SIGHUP:
+                launcher._stop_quickly(root)
+                raise SystemExit(0)
+            raise KeyboardInterrupt
+
+        previous: dict[int, Any] = {}
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            try:
+                previous[sig] = signal.signal(sig, _posix_handler)
+            except (OSError, ValueError):
+                pass
+        return previous
+
     import ctypes
     from ctypes import wintypes
 

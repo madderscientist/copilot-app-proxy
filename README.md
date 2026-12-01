@@ -23,11 +23,13 @@ VS Code ──────────▶ 本机网关（附上令牌）──�
 
 ### 1. 环境要求
 
-- Windows 10/11（依赖 DPAPI 和 UI 自动化），PowerShell 5.1 或更高；不需要管理员权限。
+- Windows 10/11（PowerShell 5.1 或更高，依赖 DPAPI 和 UI 自动化）或 macOS（依赖登录钥匙串与 `launchctl`）；均不需要管理员权限。
 - Python 3.12 或更高。
 - 已登录、能正常使用 Code 页的 Copilot App（GitHub Copilot 插件或网页版不能替代）。
 
 ### 2. 安装
+
+Windows（PowerShell）：
 
 ```powershell
 git clone https://github.com/madderscientist/copilot-app-proxy.git
@@ -35,22 +37,30 @@ Set-Location copilot-app-proxy
 .\install.ps1
 ```
 
+macOS（zsh / bash）：
+
+```bash
+git clone https://github.com/madderscientist/copilot-app-proxy.git
+cd copilot-app-proxy
+./install.sh
+```
+
 脚本在项目内创建 `.venv/` 并安装依赖，不改动证书、代理设置或 Copilot。
 
-- 找不到 Python：`.\install.ps1 -PythonExecutable 'D:\Python\python.exe'`（不能用 Windows 应用商店的占位入口）。
-- 使用组织镜像：`.\install.ps1 -PythonIndexUrl <pip simple 地址>`，地址中不要写入密码或令牌。
-- 禁止运行脚本时：`py -3 -m copilot_app_proxy.cli install`（镜像参数为 `--index-url`）。
+- 找不到 Python：Windows 用 `.\install.ps1 -PythonExecutable 'D:\Python\python.exe'`（不能用 Windows 应用商店的占位入口）；macOS 用 `./install.sh --python /opt/homebrew/bin/python3.12`。
+- 使用组织镜像：Windows 用 `.\install.ps1 -PythonIndexUrl <pip simple 地址>`；macOS 用 `./install.sh --index-url <pip simple 地址>`，地址中不要写入密码或令牌。
+- 禁止运行脚本时：`py -3 -m copilot_app_proxy.cli install` 或 `python3.12 -m copilot_app_proxy.cli install`（镜像参数为 `--index-url`）。
 
-之后的命令都通过 `.\.venv\Scripts\copilot-proxy.exe` 执行，下文简写为 `copilot-proxy`。
+之后的命令在 Windows 通过 `.\.venv\Scripts\copilot-proxy.exe`、在 macOS 通过 `./.venv/bin/copilot-proxy` 执行，下文简写为 `copilot-proxy`。
 
 ### 3. 启动
 
 先结束 Copilot App 中正在进行的任务，然后运行 `copilot-proxy start`。它会：
 
 1. 启动网关（`127.0.0.1:19324`）和 HTTPS 代理（`127.0.0.1:19323`）。
-2. 把本次生成的临时 CA 加入**当前用户**的受信任根证书，Windows 可能弹出确认。
-3. 重启 Copilot App，只让这个 App 进程走代理，系统代理不变。
-4. 自动打开 Code 页，App 随即请求模型列表，网关拿到令牌（不消耗额度）。
+2. 把本次生成的临时 CA 加入**当前用户**的受信任根证书（Windows 根证书库或 macOS 登录钥匙串，系统可能弹出确认）。
+3. 重启 Copilot App，只让 Copilot 相关进程走代理，系统代理不变（macOS 上还会临时向 `launchd` 注入并立即还原环境变量，使 `launchd` 托管的 `CopilotAppHost` 服务走代理）。
+4. 自动打开 Code 页（macOS 需给终端授予辅助功能权限，未授权时手动点开 Code 页即可），App 随即请求模型列表，网关拿到令牌（不消耗额度）。
 5. 启动自动续期，然后留在终端显示日志，底部固定一行状态栏：
 
 ```text
@@ -240,8 +250,8 @@ env_key = "COPILOT_APP_PROXY_KEY"
 ## 安全说明
 
 - **只对本机开放**：网关和代理只监听 `127.0.0.1`，不要改成 `0.0.0.0`。模型接口不需要密钥，但会拒绝带浏览器 `Origin` 头、非本机 `Host` 或查询参数的请求，网页无法借用。
-- **不适用于多用户电脑**：同一台电脑上其他 Windows 用户的程序也能访问 `127.0.0.1`，从而使用你的模型额度。
-- **令牌的去向**：只截取发往模型 API 的请求里的访问令牌，不收集 Cookie 或刷新令牌。令牌只存在于网关内存和 `.local/token.dpapi`（当前 Windows 用户的 DPAPI 加密），不通过本地接口返回，也不写入日志。
+- **不适用于多用户电脑**：同一台电脑上其他用户的程序也能访问 `127.0.0.1`，从而使用你的模型额度。
+- **令牌的去向**：只截取发往模型 API 的请求里的访问令牌，不收集 Cookie 或刷新令牌。令牌只存在于网关内存和 `.local/token.dpapi`（Windows 使用当前用户 DPAPI 加密；macOS 使用登录钥匙串主密钥 + AES-GCM 加密，`0600` 权限），不通过本地接口返回，也不写入日志。
 - **调用方凭据不外传**：调用方附带的 `Authorization`、`x-api-key`、Cookie 等不会转发给上游。
 - **无法注入伪造令牌**：网关接收令牌的内部接口使用每次启动随机生成的密钥，只有本次运行的代理插件持有。
 - **不要分享 `.local/`**：其中有临时 CA 私钥、令牌缓存和日志，已被 `.gitignore` 排除。
